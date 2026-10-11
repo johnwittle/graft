@@ -1002,6 +1002,8 @@ class ToolExecutor:
                 cwd=self.project_root,
                 capture_output=True,
                 text=True,
+                stdin=subprocess.DEVNULL,  # Keep commands off the user's terminal
+                start_new_session=True,  # (e.g. a child disabling ECHO breaks readline)
                 timeout=30  # Prevent hanging
             )
 
