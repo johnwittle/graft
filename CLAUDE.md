@@ -26,6 +26,16 @@ dropping blocks between thinking blocks poisons the conversation with
 `strip_broken_trailing_thinking`, which exists to unstick conversations mangled
 before the 2026-07-11 fix.)
 
+## Tools are append-only
+
+Never edit the `tools` array of a running conversation on a current model: its
+thinking blocks are signed over it, and the API answers with a "bound to a
+different conversation" 400. `_sync_tools` freezes `tools` at
+`conversation.base_tools` and appends changes as `role: "system"` messages, so
+`messages` can hold system entries. Tests: `python3 -m unittest discover tests`
+(no network). `/system` mid-conversation still edits the prefix and will hit the
+same 400.
+
 ## Ephemera: model output from tests and debugging deserves a grave
 
 When a debugging session, verification run, or (someday) a user-facing test

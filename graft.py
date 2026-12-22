@@ -43,6 +43,7 @@ Commands during conversation:
 import json
 import sys
 import os
+import re
 import readline
 import atexit
 from pathlib import Path
@@ -221,6 +222,10 @@ class Conversation:
         self.web_search = False
         self.tools_path = None  # Path string if tools enabled
         self.shell_enabled = False
+        # The `tools` array this conversation was started with, frozen so that
+        # signed thinking blocks stay valid. None = not established yet.
+        # See "Mid-conversation tool changes".
+        self.base_tools = None
         self.thinking_budget = 0  # 0 = disabled
         self.thinking_mode = "auto"  # 'auto' | 'adaptive' | 'enabled' | 'off'
     
@@ -244,6 +249,7 @@ class Conversation:
         conv.web_search = data.get("web_search", False)
         conv.tools_path = data.get("tools_path", None)
         conv.shell_enabled = data.get("shell_enabled", False)
+        conv.base_tools = data.get("base_tools")
         conv.thinking_budget = data.get("thinking_budget", 0)
         conv.thinking_mode = data.get("thinking_mode", "auto")
 
@@ -309,6 +315,7 @@ class Conversation:
             'web_search': self.web_search,
             'tools_path': self.tools_path,
             'shell_enabled': self.shell_enabled,
+            'base_tools': self.base_tools,
             'thinking_budget': self.thinking_budget,
             'thinking_mode': self.thinking_mode,
         }
@@ -409,6 +416,9 @@ def format_message(msg, include_tools=False, include_thinking=False):
                     if len(tool_content) > 200:
                         tool_content = tool_content[:200] + '...'
                     text_parts.append(f"[Result: {tool_content}]")
+                elif block.get('type') in ('tool_addition', 'tool_removal'):
+                    verb = 'added' if block['type'] == 'tool_addition' else 'removed'
+                    text_parts.append(f"[Tool {verb}: {_tool_change_name(block)}]")
         content = '\n\n'.join(text_parts)
     
     # Format role header
@@ -563,7 +573,7 @@ def prepare_messages_for_cache(messages, cache_ttl="5m"):
     
     # Build cache_control object based on TTL
     if cache_ttl == "1h":
-        cache_control = {"type": "ephemeral", "ttl": 3600}
+        cache_control = {"type": "ephemeral", "ttl": "1h"}
     else:  # Default 5m
         cache_control = {"type": "ephemeral"}
     
@@ -676,6 +686,73 @@ SHELL_TOOL = {
         "required": ["command"]
     }
 }
+
+
+# === Mid-conversation tool changes ===
+#
+# Newer models sign each thinking block over everything before it, including
+# the `tools` array. Editing `tools` mid-conversation (/web on, /shell off, ...)
+# therefore gets a 400: "The block is bound to a different conversation".
+#
+# So `tools` is frozen at conversation.base_tools, and later changes are
+# appended to the history as role:"system" messages holding tool_addition /
+# tool_removal blocks. The current tool set is always derived by replaying
+# those, never stored separately, so rolling back a failed turn can't leave
+# the two out of step. This also keeps the prompt cache intact.
+#
+# https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
+
+INLINE_TOOLS_BETA = "inline-tools-2026-09-15"
+
+def supports_tool_changes(model):
+    """Whether a model accepts role:"system" tool changes. Unrecognized models
+    are assumed to be new, matching model_thinking_style()."""
+    m = (model or "").lower()
+    if any(t in m for t in ("opus-4-8", "opus-4.8")):
+        return True
+    if any(t in m for t in ("opus-4-7", "opus-4.7")):
+        return False
+    if re.search(r"sonnet-5(-\d{8})?$", m):  # Sonnet 5 itself, not 5.5 / 5.6
+        return False
+    if re.search(r"haiku-(5[-.][5-9]|[6-9])", m):  # 'legacy' matches any haiku
+        return True
+    return model_thinking_style(m) not in ("legacy", "dual")
+
+def _tool_change_name(block):
+    tool = block.get("tool", {})
+    return tool.get("definition", tool).get("name", "unknown")
+
+def is_tool_change_message(msg):
+    content = msg.get("content")
+    return msg.get("role") == "system" and isinstance(content, list) and any(
+        isinstance(b, dict) and b.get("type") in ("tool_addition", "tool_removal")
+        for b in content
+    )
+
+def replay_tools(base_tools, messages):
+    """The tools in effect after `messages`, as {name: definition}."""
+    current = {t["name"]: t for t in base_tools or []}
+    for msg in messages:
+        if not is_tool_change_message(msg):
+            continue
+        for block in msg["content"]:
+            if block.get("type") == "tool_addition":
+                current[_tool_change_name(block)] = block["tool"]["definition"]
+            elif block.get("type") == "tool_removal":
+                current.pop(_tool_change_name(block), None)
+    return current
+
+def tool_change_message(current, wanted):
+    """System message that turns `current` into `wanted`, or None if equal."""
+    wanted = {t["name"]: t for t in wanted or []}
+    blocks = [
+        {"type": "tool_removal", "tool": {"type": "tool_reference", "name": name}}
+        for name in current if name not in wanted
+    ] + [
+        {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": tool}}
+        for name, tool in wanted.items() if current.get(name) != tool
+    ]
+    return {"role": "system", "content": blocks} if blocks else None
 
 
 # === Image support (native Anthropic image content blocks) ===
@@ -1106,6 +1183,10 @@ class GraftSession:
                 self.tool_executor = None
                 self.tools_enabled = False
             self.shell_enabled = self.conversation.shell_enabled
+            if self.conversation.base_tools is None and self.conversation.messages:
+                # Saved before base_tools existed: the saved settings are the
+                # best record of the `tools` its thinking was produced with.
+                self.conversation.base_tools = self._build_tools_list() or []
             self.config["thinking_budget"] = self.conversation.thinking_budget
             self.config["thinking_mode"] = self.conversation.thinking_mode
 
@@ -1781,6 +1862,7 @@ Output the compressed transcript now. Start with [Context: ...] if helpful."""
             
             # Apply compression
             self.conversation.messages = new_messages
+            self.conversation.base_tools = None  # new history, new baseline
             self.conversation.unsaved_changes = True
             self.conversation.save()
             
@@ -1820,6 +1902,24 @@ Output the compressed transcript now. Start with [Context: ...] if helpful."""
         
         return tools if tools else None
     
+    def _sync_tools(self):
+        """Return the `tools` array to send, appending a tool-change message to
+        the history if the user's settings differ from what it says so far.
+
+        Call only when the last message is a user message (a tool change must
+        directly follow one).
+        """
+        conv = self.conversation
+        wanted = self._build_tools_list() or []
+        if not supports_tool_changes(conv.model):
+            return wanted  # older models don't bind thinking to `tools`
+        if conv.base_tools is None or not any(m["role"] == "assistant" for m in conv.messages):
+            conv.base_tools = wanted  # nothing is bound to an earlier list yet
+        change = tool_change_message(replay_tools(conv.base_tools, conv.messages), wanted)
+        if change:
+            conv.messages.append(change)
+        return conv.base_tools
+
     def _update_stats(self, usage):
         """Update stats from a response's usage info."""
         self.stats['total_input_tokens'] += usage.input_tokens
@@ -2024,11 +2124,14 @@ Output the compressed transcript now. Start with [Context: ...] if helpful."""
 
                 refused = False
                 while True:
+                    # May append a tool-change message, so do this first
+                    tools = self._sync_tools()
+                    history = self.conversation.messages
+                    if not supports_tool_changes(self.conversation.model):
+                        history = [m for m in history if not is_tool_change_message(m)]
+
                     # Prepare messages with cache control
-                    prepared = prepare_messages_for_cache(
-                        self.conversation.messages,
-                        self.cache_ttl
-                    )
+                    prepared = prepare_messages_for_cache(history, self.cache_ttl)
 
                     # Build request
                     request_kwargs = {
@@ -2039,10 +2142,10 @@ Output the compressed transcript now. Start with [Context: ...] if helpful."""
                     if self.conversation.system_prompt:
                         request_kwargs["system"] = self.conversation.system_prompt
 
-                    # Add tools if any are enabled
-                    tools = self._build_tools_list()
                     if tools:
                         request_kwargs["tools"] = tools
+                    if any(is_tool_change_message(m) for m in history):
+                        request_kwargs["extra_headers"] = {"anthropic-beta": INLINE_TOOLS_BETA}
 
                     # Add extended thinking if enabled (resolved once above, before the loop)
                     if thinking_kwargs:
