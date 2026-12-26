@@ -42,7 +42,7 @@ During a conversation, commands start with `/`:
 | `/load <name>` | Load a different conversation |
 | `/list` | Show saved conversations |
 | `/read` | View full transcript in pager |
-| `/export [file]` | Export transcript to text file |
+| `/export [--tools] [--thinking] [--human-readable] [file]` | Export transcript to a text file (tool details in full; `--human-readable` truncates them like `/read`) |
 | `/delete <name>` | Delete a saved conversation |
 | `/cache on\|off\|5m\|1h` | Control prompt caching |
 | `/web on\|off` | Toggle web search |

@@ -26,7 +26,7 @@ Commands during conversation:
   /rename <name>  - Rename current conversation
   /delete <n>  - Delete a saved conversation
   /read [--tools] [--thinking] - View transcript in pager
-  /export [--tools] [--thinking] [file] - Export transcript
+  /export [--tools] [--thinking] [--human-readable] [file] - Export transcript
   /cache on|off|5m|1h  - Control prompt caching
   /model [name]   - Show or switch model
   /max_tokens [n] - Show or set max output tokens
@@ -393,12 +393,13 @@ def describe_image_block(block):
     size = f", {len(data) * 3 // 4 // 1024} KB" if data else ""
     return f"[image: {source.get('media_type', 'unknown')}{size}]"
 
-def format_message(msg, include_tools=False, include_thinking=False, elide_images=False):
+def format_message(msg, include_tools=False, include_thinking=False, elide_images=False, truncate=True):
     """Format a single message for display.
 
     elide_images: show images inside tool results (e.g. view_image) as a short
-    placeholder instead of dumping their base64 data. /read sets this; /export
-    leaves it off so exports keep everything.
+    placeholder instead of dumping their base64 data.
+    truncate: shorten tool inputs (100 chars) and results (200 chars). /read and
+    `/export --human-readable` truncate; a plain /export writes them in full.
     """
     role = msg.get('role', 'unknown')
     content = msg.get('content', '')
@@ -419,7 +420,7 @@ def format_message(msg, include_tools=False, include_thinking=False, elide_image
                     tool_name = block.get('name', 'unknown')
                     tool_input = block.get('input', {})
                     input_str = json.dumps(tool_input)
-                    if len(input_str) > 100:
+                    if truncate and len(input_str) > 100:
                         input_str = input_str[:100] + '...'
                     text_parts.append(f"[Tool: {tool_name}({input_str})]")
                 elif include_tools and block.get('type') == 'tool_result':
@@ -433,7 +434,7 @@ def format_message(msg, include_tools=False, include_thinking=False, elide_image
                             for b in tool_content
                         )
                     # Truncate long results
-                    if len(tool_content) > 200:
+                    if truncate and len(tool_content) > 200:
                         tool_content = tool_content[:200] + '...'
                     text_parts.append(f"[Result: {tool_content}]")
                 elif block.get('type') in ('tool_addition', 'tool_removal'):
@@ -451,7 +452,8 @@ def format_message(msg, include_tools=False, include_thinking=False, elide_image
     
     return f"{header}\n{content}"
 
-def format_transcript(messages, last_n=None, include_tools=False, include_thinking=False, elide_images=False):
+def format_transcript(messages, last_n=None, include_tools=False, include_thinking=False, elide_images=False,
+                      truncate=True):
     """Format messages as human-readable transcript."""
     if last_n:
         messages = messages[-last_n:]
@@ -459,7 +461,7 @@ def format_transcript(messages, last_n=None, include_tools=False, include_thinki
     parts = []
     for msg in messages:
         parts.append(format_message(msg, include_tools=include_tools, include_thinking=include_thinking,
-                                    elide_images=elide_images))
+                                    elide_images=elide_images, truncate=truncate))
     
     separator = "\n\n" + ("-" * 40) + "\n\n"
     return separator.join(parts)
@@ -1278,7 +1280,8 @@ Commands:
   /cache on|off|5m|1h  - Control prompt caching
   /delete <name>  - Delete a saved conversation
   /read [--tools] [--thinking] - View transcript in pager
-  /export [--tools] [--thinking] [file] - Export transcript
+  /export [--tools] [--thinking] [--human-readable] [file] - Export transcript
+                    (tool details in full; --human-readable/--short truncates like /read)
   /model [name]   - Show or switch model
   /max_tokens [n] - Show or set max output tokens
   /thinking [n|mode] [n]  - Extended thinking. See '/thinking' with no args for modes.
@@ -1383,9 +1386,10 @@ Commands:
                 print("No conversation to export.")
                 return True
             
-            # Parse arguments: /export [--tools] [--thinking] [filename]
+            # Parse arguments: /export [--tools] [--thinking] [--human-readable|--short] [filename]
             include_tools = False
             include_thinking = False
+            human_readable = False  # truncate tool details like /read does
             filename = None
             if arg:
                 parts = arg.split()
@@ -1394,6 +1398,8 @@ Commands:
                         include_tools = True
                     elif part.lower() in ('thinking', '--thinking'):
                         include_thinking = True
+                    elif part.lower() in ('--human-readable', '--short'):
+                        human_readable = True
                     else:
                         filename = part
             
@@ -1406,10 +1412,14 @@ Commands:
             
             # Ensure parent directory exists
             Path(filename).parent.mkdir(parents=True, exist_ok=True)
-            transcript = format_transcript(self.conversation.messages, include_tools=include_tools, include_thinking=include_thinking)
+            # Images are always placeholders here: base64 helps no reader, and
+            # the conversation's JSON file keeps the full data.
+            transcript = format_transcript(self.conversation.messages, include_tools=include_tools,
+                                           include_thinking=include_thinking, elide_images=True,
+                                           truncate=human_readable)
             Path(filename).write_text(transcript, encoding='utf-8')
             flags_msg = []
-            if include_tools: flags_msg.append("tools")
+            if include_tools: flags_msg.append("tools" + (", truncated" if human_readable else ""))
             if include_thinking: flags_msg.append("thinking")
             suffix = f" (with {', '.join(flags_msg)})" if flags_msg else ""
             print(f"Exported to {filename}{suffix}")

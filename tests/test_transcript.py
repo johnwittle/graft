@@ -28,9 +28,23 @@ class TranscriptImageTests(unittest.TestCase):
         self.assertIn("[image: image/png, 40 KB]", out)
         self.assertIn("Viewing cat.png", out)
 
-    def test_export_keeps_image_data(self):
+    def test_unelided_keeps_image_data(self):
         out = graft.format_transcript(VIEW_IMAGE_TURN, include_tools=True)
         self.assertIn(B64, out)
+
+    def test_untruncated_keeps_long_tool_details(self):
+        long_cmd = "echo " + "y" * 300
+        msgs = [
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "shell_exec", "input": {"command": long_cmd}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "z" * 500}]},
+        ] + VIEW_IMAGE_TURN
+        out = graft.format_transcript(msgs, include_tools=True, elide_images=True, truncate=False)
+        self.assertIn(long_cmd, out)
+        self.assertIn("z" * 500, out)
+        self.assertIn("[image: image/png, 40 KB]", out)
+        self.assertNotIn(B64[:100], out)
 
     def test_string_results_still_truncated(self):
         msgs = [{"role": "user", "content": [
