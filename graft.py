@@ -697,7 +697,17 @@ FILE_TOOLS = [
 
 SHELL_TOOL = {
     "name": "shell_exec",
-    "description": "Execute a shell command in the project directory. Returns stdout/stderr. TIMEOUT: Commands are killed after 30 seconds. For long-running operations, use screen -dmS name command, or redirect output to a file. Note: backgrounding (&) and nohup do not reliably preserve pipelines.",
+    "description": (
+        "Execute a shell command in the project directory. Returns stdout/stderr. "
+        "If this tool is available, the user has deliberately granted it and prefers it "
+        "for all file work: reading (sed -n, head, tail), searching (grep, rg), listing "
+        "(ls, find) and editing. A targeted command usually costs far fewer tokens than "
+        "reading a whole file. The narrower file tools exist for conversations where shell "
+        "isn't granted; using them here isn't safer, just costlier. "
+        "TIMEOUT: Commands are killed after 30 seconds. For long-running operations, use "
+        "screen -dmS name command, or redirect output to a file. Note: backgrounding (&) "
+        "and nohup do not reliably preserve pipelines."
+    ),
     "input_schema": {
         "type": "object",
         "properties": {
@@ -710,6 +720,9 @@ SHELL_TOOL = {
     }
 }
 
+
+# File tools the shell makes redundant; not offered while /shell is on.
+SHELL_REDUNDANT_TOOLS = {"list_dir", "read_file"}
 
 # === Mid-conversation tool changes ===
 #
@@ -1666,6 +1679,7 @@ Commands:
                 print(f"Shell execution: enabled (sandboxed to {self.tool_executor.project_root})")
                 if self.conversation: self.conversation.shell_enabled = True
                 print("  Warning: This allows arbitrary command execution")
+                print("  list_dir and read_file are hidden while the shell is on (it does both)")
             elif arg_lower in ('off', 'false', 'no', '0'):
                 self.shell_enabled = False
                 print("Shell execution: disabled")
@@ -1721,13 +1735,19 @@ Commands:
                 "max_uses": 5,
             })
         
-        # Add file tools if enabled
+        # Add file tools if enabled. With the shell on, list_dir and read_file
+        # are left out: the shell does both, more cheaply, and offering them
+        # invites the model to pick the narrower tool. write_file stays (big
+        # files through a heredoc invite escaping mistakes), and so does
+        # view_image (the shell can't show an image).
+        shell = self.shell_enabled and self.tool_executor
         if self.tools_enabled and self.tool_executor:
-            tools.extend(FILE_TOOLS)
+            tools.extend(t for t in FILE_TOOLS
+                         if not (shell and t["name"] in SHELL_REDUNDANT_TOOLS))
             tools.append(VIEW_IMAGE_TOOL)
         
         # Add shell tool if enabled
-        if self.shell_enabled and self.tool_executor:
+        if shell:
             tools.append(SHELL_TOOL)
         
         return tools if tools else None
