@@ -386,8 +386,20 @@ def format_conversation_list(convos):
 
 # === Transcript Formatting ===
 
-def format_message(msg, include_tools=False, include_thinking=False):
-    """Format a single message for display."""
+def describe_image_block(block):
+    """Short placeholder for an image block, e.g. '[image: image/png, 412 KB]'."""
+    source = block.get('source', {}) if isinstance(block, dict) else {}
+    data = source.get('data', '')
+    size = f", {len(data) * 3 // 4 // 1024} KB" if data else ""
+    return f"[image: {source.get('media_type', 'unknown')}{size}]"
+
+def format_message(msg, include_tools=False, include_thinking=False, elide_images=False):
+    """Format a single message for display.
+
+    elide_images: show images inside tool results (e.g. view_image) as a short
+    placeholder instead of dumping their base64 data. /read sets this; /export
+    leaves it off so exports keep everything.
+    """
     role = msg.get('role', 'unknown')
     content = msg.get('content', '')
     
@@ -412,6 +424,14 @@ def format_message(msg, include_tools=False, include_thinking=False):
                     text_parts.append(f"[Tool: {tool_name}({input_str})]")
                 elif include_tools and block.get('type') == 'tool_result':
                     tool_content = block.get('content', '')
+                    if elide_images and isinstance(tool_content, list):
+                        # Block-list results (view_image: image + caption)
+                        tool_content = ' '.join(
+                            describe_image_block(b) if isinstance(b, dict) and b.get('type') == 'image'
+                            else b.get('text', '') if isinstance(b, dict) and b.get('type') == 'text'
+                            else json.dumps(b)
+                            for b in tool_content
+                        )
                     # Truncate long results
                     if len(tool_content) > 200:
                         tool_content = tool_content[:200] + '...'
@@ -431,14 +451,15 @@ def format_message(msg, include_tools=False, include_thinking=False):
     
     return f"{header}\n{content}"
 
-def format_transcript(messages, last_n=None, include_tools=False, include_thinking=False):
+def format_transcript(messages, last_n=None, include_tools=False, include_thinking=False, elide_images=False):
     """Format messages as human-readable transcript."""
     if last_n:
         messages = messages[-last_n:]
-    
+
     parts = []
     for msg in messages:
-        parts.append(format_message(msg, include_tools=include_tools, include_thinking=include_thinking))
+        parts.append(format_message(msg, include_tools=include_tools, include_thinking=include_thinking,
+                                    elide_images=elide_images))
     
     separator = "\n\n" + ("-" * 40) + "\n\n"
     return separator.join(parts)
@@ -1353,7 +1374,8 @@ Commands:
                 flags = arg.lower().split()
                 include_tools = any(f in ('tools', '--tools', '-t') for f in flags)
                 include_thinking = any(f in ('thinking', '--thinking') for f in flags)
-            transcript = format_transcript(self.conversation.messages, include_tools=include_tools, include_thinking=include_thinking)
+            transcript = format_transcript(self.conversation.messages, include_tools=include_tools,
+                                           include_thinking=include_thinking, elide_images=True)
             show_in_pager(transcript)
         
         elif cmd == '/export':
