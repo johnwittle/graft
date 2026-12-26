@@ -6,22 +6,14 @@
 - ~~Fix tool interleaving in imports~~ → proper assistant/user message splitting
 - ~~Update /thinking to use 'adaptive'~~ → fixed in graft.py
 - ~~Remove old convert_socketteer_format from graft.py~~ → replaced with subprocess call to `bin/graft-import`
-
-## Medium Priority
-
-### Fix /compress early end_turn bug
-The compression feature asks Claude to output "User:" and "Assistant:" markers, but Claude has strong instincts against outputting patterns that look like impersonating users, causing premature end_turn. Needs a different output format (JSON? different markers?).
-
-### Token estimation consistency
-`Conversation.token_estimate()` uses `// 2` ratio, but `/compress` uses `// 4`. Should unify or document why they differ.
+- ~~Fix /compress~~ → removed instead (2026-12-26): single-pass whole-context summarizing isn't a comfortable way to manage memory
 
 ## Low Priority / Backlog
 
 ### Tests
-No test suite currently. Priority candidates:
+`tests/` covers tool changes and transcript formatting. Further candidates:
 - `bin/graft-import` (now the most complex piece)
 - `Conversation.save()`/`load()` round-trips
-- `_parse_compressed_transcript()`
 
 ### Type hints
 Would help AI contributors and reduce type confusion bugs.
@@ -31,4 +23,4 @@ Would help AI contributors and reduce type confusion bugs.
 
 ---
 
-*Last updated: 2026-02-22*
+*Last updated: 2026-12-26*
